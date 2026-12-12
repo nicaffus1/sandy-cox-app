@@ -64,6 +64,7 @@ async function workspace(request,env,url){
  const raw=await request.text();if(raw.length>16000)throw new Fault(413,'Request too large.');
  let action;try{action=JSON.parse(raw)}catch{throw new Fault(400,'Invalid request.')}
  if(!action||!action.type)throw new Fault(400,'Invalid operation.');
+ if(action.type==='agentMetrics'&&(actor.role!=='admin'||target!==actor.uid))throw new Fault(403,'Agent metrics require your administrator account.');
  if(target!==actor.uid&&['clockIn','clockOut','requestPto','cancelPto','sale'].includes(action.type))throw new Fault(403,'Employees must submit their own records.');
  let updated;try{updated=apply(state,action,actor,Date.now(),crypto.randomUUID())}catch(e){throw new Fault(400,e.message)}
  const payload=JSON.stringify(updated);

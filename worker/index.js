@@ -1,4 +1,5 @@
 import {parseProfile} from '../src/employee.js';
+import {empty,apply,employeeView} from '../src/workspace-core.js';
 const project='sandy-cox-app';
 const api='https://identitytoolkit.googleapis.com/v1/projects/'+project;
 const root='projects/'+project+'/databases/(default)/documents';
@@ -16,14 +17,15 @@ async function access(env){
  if(!r.ok)throw new Fault(503,'Account service authorization failed.');return (await r.json()).access_token;
 }
 async function call(url,token,body,method='POST'){const r=await fetch(url,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});return {ok:r.ok,status:r.status,data:await r.json().catch(()=>({}))}}
-export async function authorize(request,env){
+export async function authorize(request,env,adminOnly=true){
  const match=/^Bearer ([^\s]+)$/.exec(request.headers.get('Authorization')||'');if(!match)throw new Fault(401,'Sign in again.');
  const token=await access(env);
  const lookup=await call(api+'/accounts:lookup',token,{idToken:match[1]});
  const u=lookup.data.users?.[0];if(!lookup.ok||!u?.localId||u.disabled)throw new Fault(401,'Sign in again.');
  const role=await call(fs+'/users/'+encodeURIComponent(u.localId),token,undefined,'GET');
- if(!role.ok||role.data.fields?.role?.stringValue!=='admin'||role.data.fields?.active?.booleanValue!==true)throw new Fault(403,'Administrator access required.');
- return {token,uid:u.localId,adminVersion:role.data.updateTime};
+ const memberRole=role.data.fields?.role?.stringValue;
+ if(!role.ok||!['admin','employee','manager'].includes(memberRole)||role.data.fields?.active?.booleanValue!==true||(adminOnly&&memberRole!=='admin'))throw new Fault(403,'Active authorized membership required.');
+ return {token,uid:u.localId,role:memberRole,adminVersion:role.data.updateTime};
 }
 const value=x=>x===null?{nullValue:null}:typeof x==='boolean'?{booleanValue:x}:typeof x==='number'?{integerValue:String(x)}:{stringValue:x};
 const fields=o=>Object.fromEntries(Object.entries(o).map(([k,v])=>[k,value(v)]));
@@ -44,9 +46,40 @@ async function create(request,env){
  if(!commit.ok){if(commit.status>=500)throw new Fault(503,'Record save could not be confirmed. Contact support before retrying.');const removed=await call(api+'/accounts:delete',token,{localId:id}).catch(()=>null);throw new Fault(502,removed?.ok?'Employee record could not be saved. Account creation was rolled back.':'Employee record could not be saved. Contact support before retrying.');}
  return json({uid:id,email:p.email},201);
 }
+async function workspace(request,env,url){
+ const actor=await authorize(request,env,false),target=url.searchParams.get('uid')||actor.uid;
+ if(!/^[A-Za-z0-9_-]{1,128}$/.test(target)||(target!==actor.uid&&actor.role!=='admin'))throw new Fault(403,'Access denied.');
+ const path='workspaceLedgers/'+target;
+ const member=target===actor.uid?null:await call(fs+'/users/'+target,actor.token,undefined,'GET');
+ if(member&&!member.ok)throw new Fault(404,'Employee not found.');
+ const record=await call(fs+'/'+path,actor.token,undefined,'GET');
+ if(!record.ok&&record.status!==404)throw new Fault(503,'Could not load workspace.');
+ const state=record.ok?JSON.parse(record.data.fields.payload.stringValue):empty();
+ const profile=await call(fs+'/employeeProfiles/'+target,actor.token,undefined,'GET');
+ const hourlyCents=profile.ok?Number(profile.data.fields?.hourlyCents?.integerValue??NaN):null;
+ const view=s=>({state:actor.role==='admin'?s:employeeView(s),profileHourlyCents:Number.isFinite(hourlyCents)?hourlyCents:null});
+ if(request.method==='GET')return json(view(state));
+ if(request.method!=='POST')return json({error:'Method not allowed.'},405);
+ if(request.headers.get('Origin')!==url.origin)throw new Fault(403,'Invalid origin.');
+ const raw=await request.text();if(raw.length>16000)throw new Fault(413,'Request too large.');
+ let action;try{action=JSON.parse(raw)}catch{throw new Fault(400,'Invalid request.')}
+ if(!action||!action.type)throw new Fault(400,'Invalid operation.');
+ if(target!==actor.uid&&['clockIn','clockOut','requestPto','cancelPto','sale'].includes(action.type))throw new Fault(403,'Employees must submit their own records.');
+ let updated;try{updated=apply(state,action,actor,Date.now(),crypto.randomUUID())}catch(e){throw new Fault(400,e.message)}
+ const payload=JSON.stringify(updated);
+ if(new TextEncoder().encode(payload).length>750000)throw new Fault(409,'Record storage limit reached. Contact support for archival before adding records.');
+ const writes=[{verify:root+'/users/'+actor.uid,currentDocument:{updateTime:actor.adminVersion}},{update:{name:root+'/'+path,fields:{payload:{stringValue:payload}}},currentDocument:record.ok?{updateTime:record.data.updateTime}:{exists:false}}];
+ if(member)writes.unshift({verify:root+'/users/'+target,currentDocument:{updateTime:member.data.updateTime}});
+ const result=await call(fs+':commit',actor.token,{writes});
+ if(!result.ok)throw new Fault(result.status===409||result.status===400?409:503,'Record could not be saved. Refresh before retrying.');
+ return json(view(updated));
+}
 export default {async fetch(request,env){
  const url=new URL(request.url);
  if(url.pathname==='/api/health'&&request.method==='GET')return json({status:'ok',runtime:true});
+ if(url.pathname==='/api/workspace'){
+  try{return await workspace(request,env,url)}catch(e){return json({error:e instanceof Fault?e.message:'Workspace service unavailable.'},e instanceof Fault?e.status:503)}
+ }
  if(url.pathname==='/api/employees'&&request.method==='POST'){
   if(request.headers.get('Origin')!==url.origin)return json({error:'Invalid origin.'},403);
   try{return await create(request,env)}catch(e){return json({error:e instanceof Fault?e.message:'Account service unavailable.'},e instanceof Fault?e.status:503)}

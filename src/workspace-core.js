@@ -23,7 +23,7 @@ export function apply(state,action,actor,now,id){
  const append=(arr,obj)=>s[arr].push({id,...obj,createdAt:now,createdBy:actor.uid});
  const find=(arr)=>{const r=s[arr].find(x=>x.id===a.id);check(r,'Record not found.');return r};
  const overlap=(start,end,ignore)=>s.shifts.some(x=>x.id!==ignore&&x.status!=='rejected'&&x.start<end&&(x.end===null||x.end>start));
- const recordDate=['review','reopen'].includes(a.type)?s[a.collection]?.find?.(x=>x.id===a.id)?.date:a.type==='voidShift'?s.shifts.find(x=>x.id===a.id)?.date:a.type==='cancelPto'?s.pto.find(x=>x.id===a.id)?.date:a.type==='manualShift'&&Number.isFinite(a.start)?day(a.start):a.type==='clockIn'?today:a.type==='clockOut'?s.shifts.find(x=>x.end===null)?.date:a.date;
+ const recordDate=['review','reopen'].includes(a.type)?(['shifts','pto','sales'].includes(a.collection)?s[a.collection].find(x=>x.id===a.id)?.date:undefined):a.type==='voidShift'?s.shifts.find(x=>x.id===a.id)?.date:a.type==='cancelPto'?s.pto.find(x=>x.id===a.id)?.date:a.type==='manualShift'&&Number.isFinite(a.start)?day(a.start):a.type==='clockIn'?today:a.type==='clockOut'?s.shifts.find(x=>x.end===null)?.date:a.date;
  if(recordDate)assertMonthOpen(s,recordDate);
  if(a.type==='clockOut'){const open=s.shifts.find(x=>x.end===null);if(open)for(const piece of splitShift(open.start,now))assertMonthOpen(s,piece.date)}
  switch(a.type){

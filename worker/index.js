@@ -1,3 +1,5 @@
+import {cleanContact} from '../src/agency-tools.js';
+import {day} from '../src/workspace-core.js';
 import {parseProfile} from '../src/employee.js';
 import {empty,apply,employeeView} from '../src/workspace-core.js';
 const project='sandy-cox-app';
@@ -34,6 +36,7 @@ async function create(request,env){
  const {token,uid,adminVersion}=await authorize(request,env);
  let form;try{form=await request.json()}catch{throw new Fault(400,'Invalid employee details.')}
  const p=validateNew(form);p.email=p.email.toLowerCase();
+ let contact;try{if(form.contact)contact=cleanContact(form.contact,day(Date.now()))}catch(e){throw new Fault(400,e.message)}
  const password=crypto.randomUUID()+crypto.randomUUID()+'Aa9!';
  const created=await call(api+'/accounts',token,{email:p.email,password,displayName:p.displayName,emailVerified:false});
  if(!created.ok){if(created.data.error?.message?.includes('EMAIL_EXISTS'))throw new Fault(409,'A sign-in account already exists for this email. Contact your administrator before retrying.');throw new Fault(502,'Could not create the sign-in account.')}
@@ -41,6 +44,7 @@ async function create(request,env){
  const member={displayName:p.displayName,email:p.email,role:form.role,active:form.active&&p.status!=='separated'};
  const make=(path,obj)=>({update:{name:root+'/'+path,fields:fields(obj)},currentDocument:{exists:false},updateTransforms:[{fieldPath:'updatedAt',setToServerValue:'REQUEST_TIME'}]});
  const writes=[{verify:root+'/users/'+uid,currentDocument:{updateTime:adminVersion}},make('users/'+id,member),make('employeeProfiles/'+id,{...p,updatedBy:uid})];
+ if(contact)writes.push(make('workspaceLedgers/'+id,{payload:JSON.stringify({...empty(),contact})}));
  let commit;
  try{commit=await call('https://firestore.googleapis.com/v1/projects/'+project+'/databases/(default)/documents:commit',token,{writes});}catch{throw new Fault(503,'Account created but record save could not be confirmed. Contact support before retrying.')}
  if(!commit.ok){if(commit.status>=500)throw new Fault(503,'Record save could not be confirmed. Contact support before retrying.');const removed=await call(api+'/accounts:delete',token,{localId:id}).catch(()=>null);throw new Fault(502,removed?.ok?'Employee record could not be saved. Account creation was rolled back.':'Employee record could not be saved. Contact support before retrying.');}
@@ -57,7 +61,8 @@ async function workspace(request,env,url){
  const state=record.ok?JSON.parse(record.data.fields.payload.stringValue):empty();
  const profile=await call(fs+'/employeeProfiles/'+target,actor.token,undefined,'GET');
  const hourlyCents=profile.ok?Number(profile.data.fields?.hourlyCents?.integerValue??NaN):null;
- const view=s=>({state:actor.role==='admin'?s:employeeView(s),profileHourlyCents:Number.isFinite(hourlyCents)?hourlyCents:null});
+ const profileFields=profile.ok?profile.data.fields||{}:{};const basic=Object.fromEntries(['displayName','email','jobTitle','startDate','endDate','employmentType','status','weeklyMinutes','workdays','hourlyCents'].filter(k=>profileFields[k]).map(k=>[k,profileFields[k].stringValue??(profileFields[k].integerValue==null?null:Number(profileFields[k].integerValue))]));
+ const view=s=>({profile:basic,state:actor.role==='admin'?s:employeeView(s),profileHourlyCents:Number.isFinite(hourlyCents)?hourlyCents:null});
  if(request.method==='GET')return json(view(state));
  if(request.method!=='POST')return json({error:'Method not allowed.'},405);
  if(request.headers.get('Origin')!==url.origin)throw new Fault(403,'Invalid origin.');
